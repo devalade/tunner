@@ -6,7 +6,7 @@ Read `docs/adr/` before changing direction.
 - `src/`: engine and the `tunner` command. `web/`: driver that runs inside the tested page.
 - `src/live.rs`, `src/draft.rs`, `web/record.ts`: recording a flow by using the page.
 - `desktop/`: the app. `state.rs` holds state, `recorder.rs` a flow being recorded, `view.rs` draws, `work.rs` runs slow jobs off the window's thread.
-- `projects/<app>/`: flows for real apps. They read the app's existing build and never write to its folder.
+- `projects/<app>/`: flows for real apps. They read the app's existing build and never write to its folder. Git ignores this folder: Tunner is public, these are not.
 - `demo/`: a small React app and its flows (`demo/flows`), used to test Tunner itself.
 
 Build: `bun install`, `bun run build` (driver and demo), `cargo build --release`, `desktop/bundle.sh` (Tunner.app).

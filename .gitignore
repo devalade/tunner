@@ -5,3 +5,5 @@ demo/dist
 # Built from web/ by `bun run build`, then compiled into the binary.
 src/driver.js
 .DS_Store
+# Flows for your own apps stay on your machine.
+/projects

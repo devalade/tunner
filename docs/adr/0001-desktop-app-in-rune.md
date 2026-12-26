@@ -24,3 +24,7 @@ Redesigned on 2026-12-26 at the owner's request, after looking at Playwright's U
 - The list shows flows, not cases. A strip under a flow marks each combination that needs a look, and the combination is picked above the page.
 - The timeline is a film strip of the flow's own screens.
 - Colour carries meaning only: red failed, amber changed, blue is the current step. Passing stays quiet.
+
+## Open source
+
+On 2026-12-26 the owner asked to make Tunner an open source project. It is public at `devalade/tunner`, under the MIT license (chosen while publishing, open to change). Flows and findings for real apps stay in `projects/`, which git ignores.
