@@ -1,12 +1,15 @@
-use crate::{state::{Played, State}, work::Verdict};
+use crate::{recorder::{self, Recorder}, state::{Played, State}, work::Verdict};
 use rune::{Color, Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, PaletteSeed, TextInput};
 use std::{path::PathBuf, rc::Rc};
+
 
 static PLAY: Icon = Icon { name: "play", view: 16.0, body: r#"<path d="M5 3.2V12.8L12.6 8Z" fill="currentColor"/>"# };
 static PAUSE: Icon = Icon { name: "pause", view: 16.0, body: r#"<path d="M4.5 3.5H6.8V12.5H4.5ZM9.2 3.5H11.5V12.5H9.2Z" fill="currentColor"/>"# };
 static BACK: Icon = Icon { name: "back", view: 16.0, body: r#"<path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"# };
 static NEXT: Icon = Icon { name: "next", view: 16.0, body: r#"<path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"# };
+
+static REMOVE: Icon = Icon { name: "remove", view: 16.0, body: r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>"# };
 
 const SIDEBAR: f32 = 288.0;
 const DETAILS: f32 = 316.0;
@@ -28,7 +31,9 @@ fn kit(dark: bool) -> Kit {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = &kit(cx.system_dark());
     let inset = cx.titlebar_inset();
-    let window = if s.project.is_none() && s.shared.is_none() {
+    let window = if let Some(recorder) = &s.recorder {
+        row().w_full().h_full().child(recording(s, recorder, k, inset)).child(line_down(k)).child(draft(recorder, k))
+    } else if s.project.is_none() && s.shared.is_none() {
         welcome(s, k)
     } else {
         let mut window = row().w_full().h_full();
@@ -95,7 +100,13 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .disabled(s.running.is_some()).on_press(State::run_all).build(k).key("run-all");
     col().key("sidebar").w(SIDEBAR).h_full()
         // Room for the window's own buttons.
-        .child(row().w_full().h(52.0).pl(88.0).pr(12.0).items_center().child(el().grow(1.0)).child(run))
+        .child(row().w_full().h(52.0).pl(88.0).pr(12.0).gap(6.0).items_center().child(el().grow(1.0))
+            .child(Button::new("New flow").variant(ButtonVariant::Ghost).shortcut("⌘N")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.record_new();
+                    tx.focus_when_shown("live", false);
+                }).build(k).key("new-flow"))
+            .child(run))
         .child(col().w_full().px(16.0).pt(6.0).pb(12.0).gap(2.0)
             .child(text(name.unwrap_or_default()).font(title(20.0, 26.0, k)).color(k.c.text_base).truncate())
             .child(summary(s, k)))
@@ -243,6 +254,22 @@ fn share(variant: ButtonVariant, k: &Kit) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| s.share(tx)).build(k).key("share")
 }
 
+fn group(k: &Kit) -> El {
+    row().h(26.0).padding(2.0).gap(1.0).radius(7.0).fill(k.c.layer_02).items_center()
+}
+
+fn option(name: &str, value: &str, chosen: bool, severity: u8, k: &Kit) -> El {
+    let color = if chosen { k.c.text_base } else { k.c.text_muted };
+    let mut option = row().key(format!("{name}-{value}")).h(22.0).px(9.0).gap(6.0).radius(5.0).items_center()
+        .role("radio").checked(chosen).label(format!("{name} {value}")).focusable(true).cursor(Cursor::Pointer)
+        .child(text(value.to_owned()).font(k.ty.text_xsmall_medium).color(color));
+    option = if chosen { option.fill(k.c.bg_base).shadow(1.0, 2.0, Color::BLACK.alpha(0.12)) } else { option.hover(k.c.hover) };
+    if severity > 0 {
+        option = option.child(el().size(6.0, 6.0).radius(3.0).fill(tone(severity, k)));
+    }
+    option
+}
+
 /// Every way this flow runs. Picking one plays the flow that way.
 fn choices(s: &State, k: &Kit) -> El {
     let mut bar = row().key("choices").w_full().px(20.0).pb(12.0).gaps(8.0, 16.0).flex_wrap();
@@ -255,21 +282,11 @@ fn choices(s: &State, k: &Kit) -> El {
                 values.push(value);
             }
         }
-        let mut group = row().h(26.0).padding(2.0).gap(1.0).radius(7.0).fill(k.c.layer_02).items_center();
+        let mut group = group(k);
         for value in values {
             let Some(target) = s.with_choice(name, value) else { continue };
-            let chosen = value == now;
-            let severity = s.severity(target);
-            let color = if chosen { k.c.text_base } else { k.c.text_muted };
-            let mut option = row().key(format!("{name}-{value}")).h(22.0).px(9.0).gap(6.0).radius(5.0).items_center()
-                .role("radio").checked(chosen).label(format!("{name} {value}")).focusable(true).cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State| s.select(target))
-                .child(text(value.clone()).font(k.ty.text_xsmall_medium).color(color));
-            option = if chosen { option.fill(k.c.bg_base).shadow(1.0, 2.0, Color::BLACK.alpha(0.12)) } else { option.hover(k.c.hover) };
-            if severity > 0 {
-                option = option.child(el().size(6.0, 6.0).radius(3.0).fill(tone(severity, k)));
-            }
-            group = group.child(option);
+            group = group.child(option(name, value, value == now, s.severity(target), k)
+                .on_press(move |s: &mut State| s.select(target)));
         }
         bar = bar.child(row().gap(8.0).items_center().child(quiet(name.clone(), k)).child(group));
     }
@@ -416,9 +433,9 @@ fn verdict(s: &State, played: &Played, k: &Kit) -> El {
 }
 
 /// A step as a verb and what it is done to.
-fn step_words(case: &tunner::spec::Case, index: usize) -> (&'static str, String) {
-    let action = case.steps[index]["do"].as_str().unwrap_or_default();
-    let said = case.describe(index);
+fn step_words(step: &serde_json::Value) -> (&'static str, String) {
+    let action = step["do"].as_str().unwrap_or_default();
+    let said = tunner::spec::describe(step);
     let object = said.get(action.len()..).unwrap_or_default().trim().to_owned();
     let verb = match action {
         "open" => "Open",
@@ -443,7 +460,7 @@ fn steps(s: &State, played: &Played, k: &Kit) -> El {
         let reached = i < recording.frames.len();
         let bad = recording.error.is_some() && i + 1 == recording.frames.len();
         let here = i == s.step;
-        let (verb, object) = step_words(&recording.case, i);
+        let (verb, object) = step_words(&recording.case.steps[i]);
         let color = if bad { k.c.danger.fg } else if reached { k.c.text_base } else { k.c.text_faint };
         let fill = if bad { k.c.danger.bg } else if here { k.c.layer_03 } else { Color::TRANSPARENT };
         let mut line = row().key(format!("step-{i}")).w_full().px(8.0).py(6.0).gap(8.0).radius(6.0).fill(fill)
@@ -458,4 +475,150 @@ fn steps(s: &State, played: &Played, k: &Kit) -> El {
         list = list.child(line);
     }
     list
+}
+
+// --- Recording ---
+
+fn recording(s: &State, r: &Recorder, k: &Kit, inset: f32) -> El {
+    let check = Button::new(if r.checking { "Stop checking" } else { "Add a check" })
+        .on_press(|s: &mut State| if let Some(r) = &mut s.recorder { r.toggle_checking() }).build(k).key("check");
+    let top = row().w_full().h(52.0).pl(inset.max(20.0)).pr(12.0).gap(8.0).items_center()
+        .child(text("New flow").font(title(15.0, 20.0, k)).color(k.c.text_base).grow(1.0))
+        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(State::cancel_recording).build(k).key("cancel"))
+        .child(check);
+    let mut world = row().key("world").w_full().min_h(48.0).px(20.0).pb(12.0).gaps(8.0, 16.0).flex_wrap().items_center();
+    if r.begun() {
+        // Changing the world now would throw the steps away, so that takes a button of its own.
+        let place = std::iter::once(&r.start.text).chain(r.dims.values()).cloned().collect::<Vec<_>>().join(", ");
+        world = world.child(quiet(place, k).truncate().shrink())
+            .child(Button::new("Start over").variant(ButtonVariant::Ghost).on_press(State::start_over).build(k).key("start-over"));
+    } else {
+        world = world.child(row().gap(8.0).items_center().child(quiet("start at", k))
+            .child(TextInput::new(&r.start).label("Start page").on_edit(|s: &mut State| start_field(s))
+                .on_action(|s: &mut State, _: &mut Tx| s.start_over()).build(k).key("start").w(200.0)));
+        for (name, values) in &s.matrix {
+            let now = r.dims.get(name);
+            let mut group = group(k);
+            for value in values {
+                let (name, picked) = (name.clone(), value.clone());
+                group = group.child(option(&name.clone(), value, Some(value) == now, 0, k)
+                    .on_press(move |s: &mut State| s.record_as(&name, &picked)));
+            }
+            world = world.child(row().gap(8.0).items_center().child(quiet(name.clone(), k)).child(group));
+        }
+    }
+    let stage = col().key("stage").w_full().grow(1.0).min_h(0.0).center()
+        .on_layout(|s: &mut State, rect| s.stage = rect).child(live(s, r, k));
+    let (hint, color) = match (&r.notice, r.checking) {
+        (Some(notice), _) => (notice.as_str(), k.c.warning.fg),
+        (None, true) => ("Click what should be on the page. Escape to go back to using it.", k.c.text_base),
+        (None, false) => ("Use the app as you normally would. Every click and every word you type becomes a step.", k.c.text_muted),
+    };
+    col().key("player").grow(1.0).min_w(0.0).h_full().child(top).child(world)
+        .child(el().w_full().h(1.0).fill(k.c.border_muted))
+        .child(col().w_full().grow(1.0).min_h(0.0).padding(24.0).fill(k.c.bg_deep).child(stage))
+        .child(el().w_full().h(1.0).fill(k.c.border_muted))
+        .child(row().key("hint").w_full().min_h(44.0).px(20.0).py(10.0).items_center()
+            .child(text(hint.to_owned()).font(k.ty.ui).color(color).wrap().grow(1.0).shrink()))
+}
+
+fn start_field(s: &mut State) -> &mut rune::TextEdit {
+    match &mut s.recorder {
+        Some(r) => &mut r.start,
+        None => &mut s.search,
+    }
+}
+
+fn name_field(s: &mut State) -> &mut rune::TextEdit {
+    match &mut s.recorder {
+        Some(r) => &mut r.name,
+        None => &mut s.search,
+    }
+}
+
+/// The page itself. Everything done here goes to the browser.
+fn live(s: &State, r: &Recorder, k: &Kit) -> El {
+    let [width, height] = r.screen;
+    let scale = (s.stage[2] / width).min(s.stage[3] / height).clamp(0.05, 1.0);
+    let (w, h) = (width * scale, height * scale);
+    let mut page = el().key("live").size(w, h).radius(6.0).fill(k.c.layer_01).shadow(6.0, 24.0, Color::BLACK.alpha(0.16))
+        .role("group").label("The app being recorded").focusable(true)
+        .cursor(if r.checking { Cursor::Crosshair } else { Cursor::Default })
+        .on_key(recorder::key)
+        .on_drag(|s: &mut State, drag, _: &mut Tx| if let Some(r) = &mut s.recorder { r.drag(drag) })
+        .on_pointer_move_local(|s: &mut State, at, _: &mut Tx| {
+            if let Some(r) = s.recorder.as_ref().filter(|_| !at.pressing) {
+                r.hover(at.x, at.y, at.w, at.h);
+            }
+        })
+        .on_wheel(move |s: &mut State, wheel, _: &mut Tx| {
+            if let Some(r) = &s.recorder {
+                r.wheel([wheel.x, wheel.y, w, h], wheel.dx, wheel.dy);
+            }
+            true
+        });
+    if let Some(image) = r.shown() {
+        page = page.child(el().absolute(0.0, 0.0).size(w, h).radius(6.0).pixels_fit(image.pixels(), SurfaceFit::Fit));
+    } else {
+        page = page.child(row().size(w, h).center().child(quiet("Opening the app", k)));
+    }
+    page = page.child(el().absolute(0.0, 0.0).size(w, h).radius(6.0).border(1.0, k.c.border_base));
+    if let Some([x, y, tw, th]) = r.aim {
+        let pad = 4.0;
+        page = page.child(el().key("aim").absolute(x * w - pad, y * h - pad).size(tw * w + pad * 2.0, th * h + pad * 2.0)
+            .radius(7.0).border(2.0, k.c.bg_accent).fill(k.c.bg_accent.alpha(0.10)));
+    }
+    page
+}
+
+/// The steps so far, and what is needed to keep them.
+fn draft(r: &Recorder, k: &Kit) -> El {
+    let mut list = col().key("draft-steps").w_full().grow(1.0).min_h(0.0).px(12.0).pb(16.0).gap(1.0)
+        .scroll(ScrollSpec { stick_bottom: true });
+    for (i, step) in r.draft.steps.iter().enumerate() {
+        let (verb, object) = step_words(step);
+        let mut line = row().key(format!("draft-{i}")).w_full().px(8.0).py(6.0).gap(8.0).radius(6.0).hover(k.c.hover)
+            .child(text(verb).font(k.ty.ui).color(k.c.text_muted).w(58.0))
+            .child(text(object).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).shrink());
+        if i > 0 {
+            line = line.child(IconButton::new(&REMOVE).variant(IconButtonVariant::GhostMuted).label(format!("Remove step {}", i + 1))
+                .on_press(move |s: &mut State| if let Some(r) = &mut s.recorder { r.draft.remove(i) }).build(k).size(20.0, 20.0));
+        }
+        list = list.child(line);
+    }
+    let everywhere = |on: bool| move |s: &mut State| if let Some(r) = &mut s.recorder { r.everywhere = on };
+    let mut keep = col().w_full().px(20.0).py(16.0).gap(10.0)
+        .child(TextInput::new(&r.name).placeholder("Name this flow").label("Flow name").on_edit(name_field)
+            .on_action(|s: &mut State, _: &mut Tx| save(s)).build(k).key("flow-name").w_full());
+    if !r.dims.is_empty() {
+        let combination = r.dims.values().cloned().collect::<Vec<_>>().join(", ");
+        keep = keep.child(col().gap(4.0)
+            .child(quiet("Run it for", k))
+            .child(choice("only", &format!("Only {combination}"), !r.everywhere, k).on_press(everywhere(false)))
+            .child(choice("every", "Every combination", r.everywhere, k).on_press(everywhere(true))));
+    }
+    keep = keep.child(Button::new("Save and play").variant(ButtonVariant::Contrast).disabled(!r.begun())
+        .on_press(save).build(k).key("save-flow").w_full());
+    col().key("draft").w(DETAILS).h_full()
+        .child(row().w_full().h(52.0).px(20.0).gap(6.0).items_center()
+            .child(text("Steps").font(k.ty.ui_medium).color(k.c.text_base))
+            .child(quiet(r.draft.steps.len().to_string(), k)))
+        .child(list)
+        .child(el().w_full().h(1.0).fill(k.c.border_muted))
+        .child(keep)
+}
+
+fn choice(key: &str, said: &str, chosen: bool, k: &Kit) -> El {
+    let dot = el().size(14.0, 14.0).radius(7.0).border(if chosen { 4.0 } else { 1.0 }, if chosen { k.c.bg_accent } else { k.c.border_strong });
+    row().key(key.to_owned()).w_full().h(28.0).gap(8.0).items_center().role("radio").checked(chosen).label(said.to_owned())
+        .focusable(true).cursor(Cursor::Pointer).child(dot)
+        .child(text(said.to_owned()).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink())
+}
+
+fn save(s: &mut State) {
+    if let Err(e) = s.save_recording() {
+        if let Some(r) = &mut s.recorder {
+            r.notice = Some(format!("{e:#}"));
+        }
+    }
 }

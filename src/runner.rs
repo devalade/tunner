@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Playing and recording share an address, so a page that shows it looks the same in both.
+pub(crate) const PLAY_HOST: &str = "play.localhost";
 const CASE_LIMIT: Duration = Duration::from_secs(20);
 /// Stuck cases are slow, so give up on the run once this many show a systemic problem.
 const STUCK_LIMIT: usize = 8;
@@ -58,6 +60,10 @@ impl Engine {
         }
     }
 
+    pub(crate) async fn page(&self) -> Result<Page> {
+        self.browsers[0].page().await
+    }
+
     /// Results come back in case order, whatever order they ran in. `on_done` hears each one live.
     pub async fn run(
         &self, spec: &Spec, cases: Vec<Case>, options: Options,
@@ -96,7 +102,7 @@ impl Engine {
         let emulator = Emulator::new(spec)?;
         let server = emulator.clone().serve(0).await?;
         let worker = Worker {
-            host: "play.localhost".into(),
+            host: PLAY_HOST.into(),
             port: server.port,
             emulator: emulator.clone(),
             browser: self.browsers[0].clone(),
@@ -254,27 +260,33 @@ async fn input(page: &Page, input: &Value) -> Result<()> {
     } else if let Some(text) = input["text"].as_str() {
         page.call("Input.insertText", json!({ "text": text })).await?;
     } else if let Some(key) = input["key"].as_str() {
-        let (code, text) = match key {
-            "Enter" => (13, "\r"),
-            "Escape" => (27, ""),
-            "Tab" => (9, ""),
-            "Backspace" => (8, ""),
-            "Space" => (32, " "),
-            "ArrowLeft" => (37, ""),
-            "ArrowUp" => (38, ""),
-            "ArrowRight" => (39, ""),
-            "ArrowDown" => (40, ""),
-            _ => bail!("press: unknown key `{key}`"),
-        };
-        let name = if key == "Space" { " " } else { key };
-        let mut params = json!({
-            "type": if text.is_empty() { "rawKeyDown" } else { "keyDown" },
-            "key": name, "code": key, "windowsVirtualKeyCode": code, "text": text,
-        });
-        page.call("Input.dispatchKeyEvent", params.clone()).await?;
-        params["type"] = json!("keyUp");
-        params["text"] = json!("");
-        page.call("Input.dispatchKeyEvent", params).await?;
+        press(page, key, false).await?;
     }
+    Ok(())
+}
+
+pub(crate) async fn press(page: &Page, key: &str, shift: bool) -> Result<()> {
+    let (code, text) = match key {
+        "Enter" => (13, "\r"),
+        "Escape" => (27, ""),
+        "Tab" => (9, ""),
+        "Backspace" => (8, ""),
+        "Space" => (32, " "),
+        "ArrowLeft" => (37, ""),
+        "ArrowUp" => (38, ""),
+        "ArrowRight" => (39, ""),
+        "ArrowDown" => (40, ""),
+        _ => bail!("press: unknown key `{key}`"),
+    };
+    let name = if key == "Space" { " " } else { key };
+    let mut params = json!({
+        "type": if text.is_empty() { "rawKeyDown" } else { "keyDown" },
+        "key": name, "code": key, "windowsVirtualKeyCode": code, "text": text,
+        "modifiers": if shift { 8 } else { 0 },
+    });
+    page.call("Input.dispatchKeyEvent", params.clone()).await?;
+    params["type"] = json!("keyUp");
+    params["text"] = json!("");
+    page.call("Input.dispatchKeyEvent", params).await?;
     Ok(())
 }

@@ -21,9 +21,9 @@ const NAMED_BY_CONTENT = new Set([
 const PARTIAL = new Set(['row', 'listitem', 'article', 'alert', 'status', 'log', 'cell']);
 const LEAVES = new Set(['button', 'link', 'heading', 'option', 'tab', 'menuitem', 'columnheader']);
 
-const clean = (text: string | null | undefined): string => (text ?? '').replaceAll(/\s+/gu, ' ').trim();
+export const clean = (text: string | null | undefined): string => (text ?? '').replaceAll(/\s+/gu, ' ').trim();
 
-function roleOf(element: Element): string {
+export function roleOf(element: Element): string {
   const explicit = element.getAttribute('role');
   if (explicit !== null) {
     return explicit;
@@ -62,6 +62,9 @@ export function visible(element: Element): boolean {
   return element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && element.closest('[aria-hidden="true"]') === null;
 }
 
+/** The name without the marks that forms add to a label. */
+const plainName = (element: Element, role: string): string => nameOf(element, role).replace(/\s*(?:\*|optional|\(optional\))$/iu, '');
+
 interface Part { role: string; name: string | undefined }
 
 function unquote(quoted: string): string {
@@ -93,7 +96,7 @@ function matching(root: ParentNode, { role, name }: Part): Array<Element> {
       return false;
     }
     if (name !== undefined) {
-      const text = nameOf(element, actual).replace(/\s*(?:\*|optional|\(optional\))$/iu, '');
+      const text = plainName(element, actual);
       if (PARTIAL.has(role) ? !text.includes(name) : text !== name) {
         return false;
       }
@@ -108,6 +111,66 @@ export function find(locator: string): Array<Element> {
     found = [...new Set(found.flatMap((root) => matching(root, part)))];
   }
   return found;
+}
+
+const SCOPES = new Set([
+  'dialog', 'alertdialog', 'row', 'listitem', 'article', 'form', 'navigation', 'main', 'list',
+  'table', 'region', 'tabpanel', 'complementary', 'group', 'menu', 'listbox',
+]);
+
+/** Short texts inside a container that could tell it apart from its neighbours. */
+function marks(container: Element, except: Element): Array<string> {
+  const texts = new Set<string>();
+  for (const e of container.querySelectorAll('*')) {
+    const text = e.childElementCount === 0 && !except.contains(e) && visible(e) ? clean(e.textContent) : '';
+    if (text.length > 1 && text.length <= 60) {
+      texts.add(text);
+    }
+  }
+  return [...texts].slice(0, 6);
+}
+
+function ways(element: Element, inside: Element): Array<string> {
+  const role = roleOf(element);
+  if (!/^[a-z]+$/u.test(role)) {
+    return [];
+  }
+  if (PARTIAL.has(role)) {
+    return marks(element, inside).map((text) => `${role} ${JSON.stringify(text)}`);
+  }
+  const name = plainName(element, role);
+  const roles = FIELDS.has(role) ? ['field', role] : [role];
+  return name === '' || name.length > 120 ? roles : roles.map((r) => `${r} ${JSON.stringify(name)}`);
+}
+
+/** The shortest locator that finds this element and nothing else. The opposite of `find`. */
+export function locate(element: Element): string | undefined {
+  const only = (locator: string): boolean => {
+    const found = find(locator);
+    return found.length === 1 && found[0] === element;
+  };
+  const text = clean(element.textContent);
+  const own = ways(element, element.ownerDocument.head);
+  if (own.length === 0 && text !== '' && text.length <= 120) {
+    own.push(`text ${JSON.stringify(text)}`);
+  }
+  // "Edit" in a table is only alone until the next row arrives, so say which row it is in.
+  const row = roleOf(element) === 'button' ? element.closest('tr,li,article,[role="row"],[role="listitem"]') : null;
+  const inRow = row === null ? [] : ways(row, element).flatMap((outer) => own.map((inner) => `${outer} > ${inner}`));
+  const direct = [...inRow, ...own].find((way) => only(way));
+  if (direct !== undefined) {
+    return direct;
+  }
+  for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+    if (SCOPES.has(roleOf(parent))) {
+      const nested = ways(parent, element).flatMap((outer) => own.map((inner) => `${outer} > ${inner}`));
+      const found = nested.find((way) => only(way));
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** What is on screen instead, so a failure can be fixed without opening a browser. */

@@ -1,7 +1,7 @@
-use crate::work::{Job, News, Verdict, Worker};
+use crate::{recorder::Recorder, work::{Job, News, Verdict, Worker}};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx, Waker};
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Arc, time::Duration};
 use tunner::{recording::{self, Recording}, spec::Case};
 
 /// How long each step stays on screen while playing.
@@ -40,6 +40,12 @@ pub struct State {
     pub seconds: Option<f64>,
     pub note: Option<String>,
     pub stage: [f32; 4],
+    /// Every value of every dimension, also those no flow uses.
+    pub matrix: BTreeMap<String, Vec<String>>,
+    /// While set, the window is for recording a new flow.
+    pub recorder: Option<Recorder>,
+    /// A flow to show as soon as the project has been read again.
+    pub wanted: Option<String>,
     ticket: u64,
 }
 
@@ -64,6 +70,9 @@ impl State {
             seconds: None,
             note: None,
             stage: [0.0; 4],
+            matrix: BTreeMap::new(),
+            recorder: None,
+            wanted: None,
             ticket: 0,
         }
     }
@@ -79,10 +88,12 @@ impl State {
     /// Open a project folder or a shared flow.
     pub fn open(&mut self, path: &Path) {
         self.note = None;
+        self.recorder = None;
         if path.is_dir() {
             self.project = Some(path.to_owned());
             self.selected = None;
             self.verdicts.clear();
+            self.wanted = None;
             self.seconds = None;
             // A dev may open a shared flow first and then the project to run it on.
             if self.shared.is_none() {
@@ -181,6 +192,11 @@ impl State {
             }
             self.tick();
         }
+    }
+
+    pub fn next_ticket(&mut self) -> u64 {
+        self.ticket += 1;
+        self.ticket
     }
 
     fn tick(&mut self) {
@@ -301,11 +317,16 @@ impl State {
     /// Apply finished background work. Returns whether anything visible changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        // Scripted time does not wait for a real browser, so wait here.
+        if cfg!(feature = "tooling") && self.recorder.as_ref().is_some_and(|r| r.busy.get()) {
+            crate::recorder::settle(self);
+            changed = true;
+        }
         while let Some(news) = self.worker.take() {
             self.apply(news);
             changed = true;
         }
-        if changed && self.played.is_some() {
+        if changed && self.played.is_some() && self.recorder.is_none() {
             self.reveal(tx);
         }
         changed
@@ -313,7 +334,8 @@ impl State {
 
     pub fn apply(&mut self, news: News) {
         match news {
-            News::Loaded(cases) => {
+            News::Loaded(cases, matrix) => {
+                self.matrix = matrix;
                 let selected = self.selected.and_then(|i| self.cases.get(i)).map(|c| c.id.clone());
                 self.selected = selected.and_then(|id| cases.iter().position(|c| c.id == id));
                 if cases.len() != self.verdicts.len() {
@@ -327,17 +349,38 @@ impl State {
                     }
                 }
                 self.cases = cases;
+                if let Some(name) = self.wanted.take() {
+                    match self.flows.iter().find(|f| f.name == name).map(|f| f.cases[0]) {
+                        Some(case) => self.select(case),
+                        None => self.wanted = Some(name),
+                    }
+                }
+            }
+            News::Live { id, news } => {
+                if let Some(recorder) = self.recorder.as_mut().filter(|r| r.id == id) {
+                    recorder.hear(news, &self.cache);
+                }
+            }
+            News::LiveEnded { id, problem } => {
+                if let Some(recorder) = self.recorder.as_mut().filter(|r| r.id == id) {
+                    recorder.notice = Some(problem);
+                }
             }
             News::Progress(done, failed) => {
                 if self.running.is_some() {
                     self.running = Some((done, failed));
                 }
             }
+            // A flow was added while this run was going, so its results belong to the old list.
+            News::Finished { verdicts, .. } if verdicts.len() != self.cases.len() => {
+                self.running = None;
+                self.run_all();
+            }
             News::Finished { verdicts, seconds } => {
                 self.verdicts = verdicts;
                 self.seconds = Some(seconds);
                 self.running = None;
-                if self.selected.is_none() && self.shared.is_none() {
+                if self.selected.is_none() && self.shared.is_none() && self.recorder.is_none() {
                     if let Some(&first) = self.listed().first() {
                         self.select_flow(first);
                     }
@@ -374,6 +417,49 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wait_until(s: &mut State, done: impl Fn(&State) -> bool) {
+        while !done(s) {
+            let news = s.worker.wait().expect("the worker answers");
+            s.apply(news);
+        }
+    }
+
+    /// Record a click on a copy of the demo, save it, and see it play.
+    #[test]
+    fn a_recorded_flow_is_saved_and_played() {
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo");
+        let dir = std::env::temp_dir().join(format!("tunner-record-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("flows")).unwrap();
+        let config = std::fs::read_to_string(demo.join("tunner.yaml")).unwrap();
+        let absolute = |path: &str| demo.join(path).canonicalize().unwrap().display().to_string();
+        let config = config.replace("dist: dist", &format!("dist: {}", absolute("dist")))
+            .replace("data/", &format!("{}/", absolute("data")));
+        std::fs::write(dir.join("tunner.yaml"), config).unwrap();
+        std::fs::copy(demo.join("flows/workspace.yaml"), dir.join("flows/workspace.yaml")).unwrap();
+
+        let mut s = State::new();
+        s.open(&dir);
+        finish(&mut s);
+        s.record_new();
+        let recorder = s.recorder.as_mut().unwrap();
+        recorder.start = TextEdit::new("/projects");
+        recorder.dims = [("data", "typical"), ("plan", "team"), ("role", "owner")].map(|(k, v)| (k.into(), v.into())).into();
+        s.start_over();
+        wait_until(&mut s, |s| s.recorder.as_ref().unwrap().shown().is_some());
+        s.recorder.as_ref().unwrap().act(tunner::live::Act::Key { name: "Tab", shift: false });
+        wait_until(&mut s, |s| s.recorder.as_ref().unwrap().draft.steps.len() > 1);
+        assert_eq!(s.save_recording().unwrap_err().to_string(), "Give the flow a name first");
+        s.recorder.as_mut().unwrap().name = TextEdit::new("Tab around");
+        s.save_recording().unwrap();
+        assert!(s.recorder.is_none());
+        wait_until(&mut s, |s| s.current_flow().is_some_and(|f| s.flows[f].name == "Tab around"));
+        finish(&mut s);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let played = s.played.as_ref().unwrap();
+        assert_eq!((played.recording.case.flow(), &played.recording.error), ("Tab around", &None));
+        assert_eq!(s.flows.iter().find(|f| f.name == "Tab around").unwrap().cases.len(), 1);
+    }
 
     fn finish(s: &mut State) {
         while s.running.is_some() || s.waiting {

@@ -1,7 +1,9 @@
 /** Runs a whole flow inside the page, so steps cost no round trip to the runner. */
-import { install, realFetch, seal, settle, startReal, elapsedReal, until } from './clock';
-import { isHtml, isInput, isRecord, isSelect, isTextArea } from './dom';
+import { install, live, realFetch, seal, settle, startReal, elapsedReal, until } from './clock';
+import { choose, isHtml, isInput, isRecord, isSelect, isTextArea } from './dom';
 import type { Json } from './dom';
+import { aim, check, watch } from './record';
+import type { Box, Recorded } from './record';
 import { describeMissing, find, issues, outline } from './tree';
 
 interface Step {
@@ -22,13 +24,13 @@ interface Message {
   failed?: number;
   error?: string;
   done?: true;
+  recorded?: Recorded;
 }
-type Box = [left: number, top: number, width: number, height: number];
 
 declare global {
   var __tunnerSend: ((message: string) => void) | undefined;
   var __tunnerFlow: number | undefined;
-  var __tunner: { run: typeof run; ack: () => void } | undefined;
+  var __tunner: { run: typeof run; ack: () => void; watch: () => void; aim: typeof aim; check: (x: number, y: number) => void } | undefined;
 }
 
 const flow = globalThis.__tunnerFlow ?? -1;
@@ -36,10 +38,19 @@ const send = globalThis.__tunnerSend;
 const errors: Array<string> = [];
 let acknowledge: (() => void) | undefined;
 let leaving = false;
+let watching = false;
 let lastTarget: Box | undefined;
 
 function post(message: Message): void {
   send?.(JSON.stringify({ flow, ...message }));
+}
+
+/** An error in the page fails a played flow, so a person recording one hears of it at once. */
+function fault(text: string): void {
+  errors.push(text);
+  if (watching) {
+    post({ recorded: { notice: `The page reported an error: ${text.slice(0, 200)}` } });
+  }
 }
 
 /** Post a message and wait until the runner has dealt with it. */
@@ -84,6 +95,8 @@ async function target(locator: string): Promise<Element> {
   if (element === undefined) {
     throw new Error(`${locator} disappeared`);
   }
+  // Scroll only when needed, so pictures of a played flow do not jump around.
+  element.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   const box = element.getBoundingClientRect();
   lastTarget = [box.left / innerWidth, box.top / innerHeight, box.width / innerWidth, box.height / innerHeight];
   return element;
@@ -91,8 +104,6 @@ async function target(locator: string): Promise<Element> {
 
 /** The point a user would click, or an error naming whatever covers it. */
 function clickPoint(element: Element, locator: string): { x: number; y: number } {
-  // Scroll only when needed, so pictures of a played flow do not jump around.
-  element.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   const box = element.getBoundingClientRect();
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
@@ -161,10 +172,7 @@ async function select(locator: string, label: string): Promise<void> {
   if (option === undefined || option.disabled) {
     throw new Error(`${locator} has no enabled option "${label}"; it has ${[...element.options].map((o) => o.label).join(', ')}`);
   }
-  element.focus();
-  Reflect.set(HTMLSelectElement.prototype, 'value', option.value, element);
-  element.dispatchEvent(new Event('input', { bubbles: true }));
-  element.dispatchEvent(new Event('change', { bubbles: true }));
+  choose(element, option);
 }
 
 function valueOf(locator: string): string | undefined {
@@ -314,14 +322,14 @@ async function run(steps: Array<Step>, from: number, acted: boolean, trusted: bo
 if (send !== undefined) {
   install();
   globalThis.window.addEventListener('error', (event) => {
-    errors.push(event.message);
+    fault(event.message);
   });
   globalThis.window.addEventListener('unhandledrejection', (event) => {
-    errors.push(String(event.reason));
+    fault(String(event.reason));
   });
   const report = console.error.bind(console);
   console.error = (...args: Array<unknown>) => {
-    errors.push(args.map(String).join(' ').slice(0, 300));
+    fault(args.map(String).join(' ').slice(0, 300));
     report(...args);
   };
   globalThis.alert = () => undefined;
@@ -341,6 +349,21 @@ if (send !== undefined) {
     run,
     ack: () => {
       acknowledge?.();
+    },
+    watch: () => {
+      watching = true;
+      for (const text of errors.splice(0)) {
+        fault(text);
+      }
+      live();
+      watch((recorded) => {
+        post({ recorded });
+      });
+    },
+    aim,
+    check: (x, y) => {
+      const recorded = check(x, y);
+      post({ recorded: recorded ?? { notice: 'There is nothing there to check. Click a word, a button or a field.' } });
     },
   };
   post({ boot: true });

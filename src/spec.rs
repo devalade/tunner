@@ -43,7 +43,7 @@ pub struct AppConfig {
     /// Page sizes for the `screen` dimension, such as `phone: [390, 844]`.
     #[serde(default)]
     pub screens: BTreeMap<String, [u32; 2]>,
-    matrix: BTreeMap<String, Vec<String>>,
+    pub matrix: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     rules: BTreeMap<String, Match>,
     #[serde(default)]
@@ -121,19 +121,22 @@ impl Case {
 
     /// The step at `index` as a person would say it.
     pub fn describe(&self, index: usize) -> String {
-        let Some(step) = self.steps.get(index) else { return String::new() };
-        let action = step["do"].as_str().unwrap_or_default().replace('_', " ");
-        let plain = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-        let arg = match &step["arg"] {
-            Value::Array(all) => all.iter().map(plain).collect::<Vec<_>>().join(", "),
-            Value::Object(map) => {
-                let pairs = map.iter().map(|(k, v)| format!("{k} = {}", plain(v)));
-                pairs.collect::<Vec<_>>().join(", ")
-            }
-            other => plain(other),
-        };
-        format!("{action} {arg}")
+        self.steps.get(index).map(describe).unwrap_or_default()
     }
+}
+
+pub fn describe(step: &Value) -> String {
+    let action = step["do"].as_str().unwrap_or_default().replace('_', " ");
+    let plain = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let arg = match &step["arg"] {
+        Value::Array(all) => all.iter().map(plain).collect::<Vec<_>>().join(", "),
+        Value::Object(map) => {
+            let pairs = map.iter().map(|(k, v)| format!("{k} = {}", plain(v)));
+            pairs.collect::<Vec<_>>().join(", ")
+        }
+        other => plain(other),
+    };
+    format!("{action} {arg}")
 }
 
 pub struct Spec {
@@ -149,6 +152,10 @@ const ACTIONS: [&str; 9] =
     ["open", "click", "fill", "select", "press", "see", "not_see", "value", "db"];
 
 impl Spec {
+    pub fn screen(&self, dims: &Dims) -> [u32; 2] {
+        screen(&self.app, dims)
+    }
+
     pub fn source_for(&self, case: &Case) -> Source {
         let used = case.dims.get("data").map_or("default", String::as_str);
         let datasets = self.datasets.iter().filter(|(name, _)| *name == used);
@@ -236,6 +243,10 @@ impl Spec {
     }
 }
 
+fn screen(app: &AppConfig, dims: &Dims) -> [u32; 2] {
+    dims.get("screen").and_then(|s| app.screens.get(s)).copied().unwrap_or_else(default_screen)
+}
+
 fn default_screen() -> [u32; 2] {
     [1280, 800]
 }
@@ -307,7 +318,7 @@ fn expand(flow: &Flow, dims: &Dims, app: &AppConfig, serial: usize) -> Result<Op
         dims: dims.clone(),
         faults: flow.faults.clone(),
         start,
-        screen: dims.get("screen").and_then(|s| app.screens.get(s)).copied().unwrap_or_else(default_screen),
+        screen: screen(app, dims),
         steps,
     }))
 }

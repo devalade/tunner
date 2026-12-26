@@ -2,6 +2,7 @@
 use anyhow::Result;
 use rune::Waker;
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -9,9 +10,10 @@ use std::{
 use tokio::sync::{OnceCell, mpsc as queue};
 use tunner::{
     baseline::Baseline,
+    live::{Act, LiveNews},
     recording::Recording,
     runner::{Engine, Options},
-    spec::{Case, Spec},
+    spec::{Case, Dims, Spec},
 };
 
 pub enum Job {
@@ -20,6 +22,8 @@ pub enum Job {
     /// Play a case from the project, or a shared one with the data it came with.
     Play { ticket: u64, case: Box<Case>, shared: Option<Arc<Recording>> },
     Tick { ticket: u64, after: Duration },
+    /// Open a page to use by hand. It closes when the sender of `acts` is dropped.
+    Live { id: u64, dims: Dims, start: String, acts: queue::UnboundedReceiver<Act> },
 }
 
 #[derive(Clone, PartialEq)]
@@ -33,12 +37,16 @@ pub enum Verdict {
 }
 
 pub enum News {
-    Loaded(Vec<Case>),
+    /// The cases, and every value of every dimension.
+    Loaded(Vec<Case>, BTreeMap<String, Vec<String>>),
     /// Cases finished so far, and how many failed.
     Progress(usize, usize),
     Finished { verdicts: Vec<Verdict>, seconds: f64 },
     Played { ticket: u64, result: Result<Recording>, ms: u128 },
     Tick(u64),
+    Live { id: u64, news: LiveNews },
+    /// The live page could not open or broke.
+    LiveEnded { id: u64, problem: String },
     Problem(String),
 }
 
@@ -110,7 +118,7 @@ async fn serve(mut inbox: queue::UnboundedReceiver<Job>, outbox: Outbox) {
         tokio::spawn(async move {
             match job {
                 Job::Load(_) => match Spec::load(&folder) {
-                    Ok(spec) => outbox.send(News::Loaded(spec.cases)),
+                    Ok(spec) => outbox.send(News::Loaded(spec.cases, spec.app.matrix)),
                     Err(e) => outbox.send(News::Problem(format!("{e:#}"))),
                 },
                 Job::RunAll => {
@@ -122,6 +130,17 @@ async fn serve(mut inbox: queue::UnboundedReceiver<Job>, outbox: Outbox) {
                     let started = Instant::now();
                     let result = play(&engine, options.browsers, &folder, &case, shared).await;
                     outbox.send(News::Played { ticket, result, ms: started.elapsed().as_millis() });
+                }
+                Job::Live { id, dims, start, acts } => {
+                    let told = outbox.clone();
+                    let page = async {
+                        let engine = engine.get_or_try_init(|| Engine::launch(options.browsers)).await?;
+                        let spec = Spec::load(&folder)?;
+                        engine.live(&spec, &dims, &start, acts, move |news| told.send(News::Live { id, news })).await
+                    };
+                    if let Err(e) = page.await {
+                        outbox.send(News::LiveEnded { id, problem: format!("{e:#}") });
+                    }
                 }
                 Job::Tick { ticket, after } => {
                     tokio::time::sleep(after).await;
@@ -148,7 +167,7 @@ async fn run_all(
     let engine = engine.get_or_try_init(|| Engine::launch(options.browsers)).await?;
     let started = Instant::now();
     let spec = Spec::load(folder)?;
-    outbox.send(News::Loaded(spec.cases.clone()));
+    outbox.send(News::Loaded(spec.cases.clone(), spec.app.matrix.clone()));
     let count = Mutex::new((0, 0));
     let progress = outbox.clone();
     let outcomes = engine

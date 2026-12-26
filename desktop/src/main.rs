@@ -1,4 +1,5 @@
 //! Tunner: play UI flows and share the ones that fail.
+mod recorder;
 mod state;
 mod view;
 mod work;
@@ -7,7 +8,13 @@ use rune::{App, AppSpec, Chrome, Key, KeyEvent, Tx};
 use state::State;
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.is_command('r') {
+    if s.recorder.is_some() {
+        return false;
+    }
+    if event.is_command('n') {
+        s.record_new();
+        tx.focus_when_shown("live", false);
+    } else if event.is_command('r') {
         s.run_all();
     } else if event.is_command('o') {
         State::choose_flow(tx);
@@ -78,11 +85,22 @@ fn shared(s: &mut State) {
     settle(s);
 }
 
+/// A new flow on the demo, before anything is done. `--script` can take it from here.
+fn recording(s: &mut State) {
+    ran(s);
+    let wanted = s.cases.iter().position(|c| c.id.starts_with("browse projects [messy team owner"));
+    s.select(wanted.unwrap_or(0));
+    settle(s);
+    s.record_new();
+    recorder::settle(s);
+}
+
 fn main() {
     rune::prewarm_gpu();
     let spec = AppSpec {
         min_size: Some((960.0, 560.0)),
-        scenes: &[("welcome", |_: &mut State| {}), ("running", running), ("ran", ran), ("playing", playing), ("shared", shared)],
+        scenes: &[("welcome", |_: &mut State| {}), ("running", running), ("ran", ran), ("playing", playing), ("shared", shared),
+            ("recording", recording)],
         setup: Some(State::setup),
         poll: Some(|s: &mut State, _, tx: &mut Tx| s.poll(tx)),
         on_key: Some(on_key),

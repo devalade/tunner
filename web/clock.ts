@@ -19,6 +19,7 @@ const EPOCH = Date.parse(globalThis.__tunnerNow ?? '2026-01-15T10:00:00Z');
 const RealDate = Date;
 const realNow = performance.now.bind(performance);
 export const realTimeout = globalThis.setTimeout.bind(globalThis);
+const realInterval = globalThis.setInterval.bind(globalThis);
 export const realFetch = globalThis.fetch.bind(globalThis);
 
 const timers = new Map<number, Timer>();
@@ -116,6 +117,24 @@ async function finishAnimations(): Promise<boolean> {
   return true;
 }
 
+/** Let page time follow real time, for a person using the page while a flow is recorded. */
+export function live(): void {
+  let last = realNow();
+  realInterval(() => {
+    const at = realNow();
+    const horizon = now + (at - last);
+    last = at;
+    // Timers set by these ones wait for the next round, so a loop of zero delays cannot hang.
+    const newest = nextId;
+    for (const timer of [...timers.values()].toSorted((a, b) => a.due - b.due)) {
+      if (timer.id < newest && timer.due <= horizon && timers.has(timer.id)) {
+        fire(timer);
+      }
+    }
+    now = Math.max(now, horizon);
+  }, 8);
+}
+
 /** Wait until requests, rendering and timers due within `budget` virtual ms are finished. */
 export async function settle(budget: number, realLimit = 5000): Promise<void> {
   const started = realNow();
@@ -210,7 +229,8 @@ function patchTimers(): void {
     cancelAnimationFrame: cancel,
   });
   performance.now = () => now;
-  RealDate.now = () => EPOCH + now;
+  // Whole milliseconds, as browsers give: apps turn this into a BigInt.
+  RealDate.now = () => EPOCH + Math.floor(now);
   globalThis.Date = new Proxy(RealDate, {
     construct: (Target, args: [] | [number, number]) =>
       args.length === 0 ? new Target(EPOCH + now) : new Target(...args),
