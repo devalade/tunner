@@ -1,0 +1,53 @@
+# The app under test, the world it runs in, and who may do what.
+dist: dist
+schema: data/schema.sql
+datasets:
+  empty: data/empty.sql
+  one: data/one.sql
+  typical: data/typical.sql
+  messy: data/messy.sql
+  full: data/full.sql
+
+# Every flow runs in every combination of these (4 x 3 x 5 = 60) unless `when` narrows it.
+matrix:
+  role: [owner, admin, member, viewer]
+  plan: [free, team, enterprise]
+  data: [empty, one, typical, messy, full]
+
+# Named conditions for `when`, also usable as `not <name>`.
+rules:
+  can_edit: { role: [owner, admin, member] }
+  can_delete: { role: [owner, admin] }
+  can_manage: { role: [owner, admin] }
+  has_projects: { data: [one, typical, messy, full] }
+  has_assistant: { plan: [team, enterprise] }
+  # Free allows 3 projects, and these datasets already hold more.
+  at_limit: { plan: [free], data: [typical, messy, full] }
+
+# The emulated API: full CRUD at /api/<table>, with server-side permissions.
+tables:
+  workspace:
+    allow: { create: { role: [] }, update: { role: [owner, admin] }, delete: { role: [] } }
+  projects:
+    allow:
+      create: { role: [owner, admin, member] }
+      update: { role: [owner, admin, member] }
+      delete: { role: [owner, admin] }
+    limit: [{ when: { plan: [free] }, max: 3 }]
+  tasks:
+    allow:
+      create: { role: [owner, admin, member] }
+      update: { role: [owner, admin, member] }
+      delete: { role: [owner, admin, member] }
+  members:
+    allow:
+      create: { role: [owner, admin] }
+      update: { role: [owner, admin] }
+      delete: { role: [owner, admin] }
+
+chat:
+  path: /api/chat
+  default: I can help with projects, budgets and people.
+  replies:
+    - contains: budget
+      reply: Warehouse move has the largest budget this quarter.

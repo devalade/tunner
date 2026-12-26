@@ -1,0 +1,27 @@
+{
+  "name": "tunner-web",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.0",
+  "scripts": {
+    "build": "bun build web/driver.ts --minify --format=iife --outfile=src/driver.js && bun build demo/app/main.tsx --minify --outdir=demo/dist --define process.env.NODE_ENV='\"production\"' && cp demo/app/index.html demo/app/style.css demo/dist/",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint . --fix"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.4.0",
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "oxlint": "^1.94.0",
+    "playwright": "^1.66.1",
+    "tsrs": "0.25.0-ts7.1.0-beta",
+    "typescript": "^7.1.2"
+  }
+}

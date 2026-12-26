@@ -1,0 +1,179 @@
+- flow: browse projects
+  steps:
+    - open: /projects
+    - see: heading "Projects"
+    - see: heading "No projects yet"
+      when: not has_projects
+    - see: link "Warehouse move"
+      when: { data: [one, typical, full] }
+    - see: button "New project"
+      when: can_edit
+    - not_see: button "New project"
+      when: not can_edit
+    - not_see: [button "Delete", button "Edit"]
+      when: not can_edit
+    - see: row "Warehouse move" > button "Delete"
+      when: [can_delete, has_projects]
+    - not_see: button "Delete"
+      when: not can_delete
+
+- flow: create a project
+  when: [can_edit, not at_limit]
+  steps:
+    - open: /projects
+    - click: button "New project"
+    - fill: { field "Name": Apollo refit, field "Budget": 1250 }
+    - click: button "Save"
+    - see: [text "Project created", row "Apollo refit"]
+      when: { data: [empty, one, typical, messy] }
+    - not_see: dialog
+    - fill: { field "Search projects": apollo }
+    - see: [row "Apollo refit", text "1 project"]
+    - not_see: row "Warehouse move"
+    - db: { "SELECT budget FROM projects WHERE name = 'Apollo refit'": 1250 }
+
+- flow: plan limit blocks new projects
+  when: [can_edit, at_limit]
+  steps:
+    - open: /projects
+    - see: text "The free plan includes 3 projects"
+    - see: button "New project"
+
+- flow: project form validation
+  when: [can_edit, not at_limit]
+  steps:
+    - open: /projects
+    - click: button "New project"
+    - click: button "Save"
+    - see: alert "Enter a project name"
+    - fill: { field "Name": Apollo, field "Budget": 12.5 }
+    - click: button "Save"
+    - see: alert "Budget must be a whole number"
+    - click: button "Cancel"
+    - not_see: dialog
+    - db: { "SELECT count(*) FROM projects WHERE name = 'Apollo'": 0 }
+
+- flow: edit a project
+  when: [can_edit, { data: [one, typical, full] }]
+  steps:
+    - open: /projects
+    - click: row "Warehouse move" > button "Edit"
+    - value: { field "Name": Warehouse move }
+    - fill: { field "Name": Depot move }
+    - click: button "Save"
+    - see: [text "Project saved", link "Depot move"]
+    - not_see: link "Warehouse move"
+    - db: { "SELECT name FROM projects WHERE id = 1": Depot move }
+
+- flow: delete a project
+  when: [can_delete, { data: [one, typical, full] }]
+  steps:
+    - open: /projects
+    - click: row "Warehouse move" > button "Delete"
+    - see: dialog "Delete project?" > text "Warehouse move"
+    - click: button "Cancel"
+    - see: link "Warehouse move"
+    - click: row "Warehouse move" > button "Delete"
+    - click: button "Delete project"
+    - see: text "Project deleted"
+    - not_see: [dialog, link "Warehouse move"]
+    - db: { "SELECT count(*) FROM projects WHERE id = 1": 0 }
+
+- flow: search and filter
+  when: has_projects
+  steps:
+    - open: /projects
+    - fill: { field "Search projects": zzz }
+    - see: heading "No matching projects"
+    - fill: { field "Search projects": WAREHOUSE }
+    - see: row "Warehouse move"
+    - select: { field "Status": Done }
+    - see: heading "No matching projects"
+
+- flow: pages of projects
+  when: { data: [full] }
+  steps:
+    - open: /projects
+    - see: text "Page 1 of 3"
+    - click: button "Next"
+    - see: [text "Page 2 of 3", link "Site survey 21"]
+    - click: button "Next"
+    - see: link "Site survey 45"
+    - click: button "Previous"
+    - see: text "Page 2 of 3"
+
+- flow: projects fail to load
+  faults: { GET /api/projects: 500 }
+  steps:
+    - open: /projects
+    - see: [heading "We couldn’t load this", button "Try again"]
+    - click: button "Try again"
+    - see: alert "Injected failure"
+
+- flow: saving a project fails
+  when: [can_edit, not at_limit]
+  faults: { POST /api/projects: 503 }
+  steps:
+    - open: /projects
+    - click: button "New project"
+    - fill: { field "Name": Apollo }
+    - click: button "Save"
+    - see: [dialog, alert "Injected failure"]
+    - value: { field "Name": Apollo }
+
+- flow: work on tasks
+  when: { data: [typical] }
+  steps:
+    - open: /projects
+    - click: link "Warehouse move"
+    - see: [heading "Warehouse move", text "1 of 2 done"]
+    - click: checkbox "Label pallet bays"
+      when: can_edit
+    - see: text "2 of 2 done"
+      when: can_edit
+    - fill: { field "New task": Hand over keys }
+      when: can_edit
+    - press: Enter
+      when: can_edit
+    - see: [checkbox "Hand over keys", text "2 of 3 done"]
+      when: can_edit
+    - not_see: [field "New task", button "Add task"]
+      when: not can_edit
+
+- flow: missing project
+  steps:
+    - open: /projects/4040
+    - see: heading "Project not found"
+    - click: button "Back to projects"
+    - see: heading "Projects"
+
+- flow: escape closes the dialog
+  when: [can_edit, not at_limit]
+  steps:
+    - open: /projects
+    - click: button "New project"
+    - see: dialog "New project"
+    - press: Escape
+    - not_see: dialog
+
+- flow: reach the plan limit
+  when: [can_edit, { plan: [free], data: [one] }]
+  steps:
+    - open: /projects
+    - click: button "New project"
+    - fill: { field "Name": Second }
+    - click: button "Save"
+    - click: button "New project"
+    - fill: { field "Name": Third }
+    - click: button "Save"
+    - see: text "The free plan includes 3 projects"
+    - db: { "SELECT count(*) FROM projects": 3 }
+
+- flow: filtering returns to the first page
+  when: { data: [full] }
+  steps:
+    - open: /projects
+    - click: button "Next"
+    - click: button "Next"
+    - select: { field "Status": Active }
+    - see: [text "15 projects", link "Warehouse move"]

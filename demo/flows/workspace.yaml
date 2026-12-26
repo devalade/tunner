@@ -1,0 +1,99 @@
+- flow: move around the app
+  steps:
+    - open: /projects
+    - click: link "Members"
+    - see: heading "Members"
+    - click: link "Assistant"
+    - see: heading "Assistant"
+    - click: link "Settings"
+    - see: heading "Settings"
+    - open: /members
+    - see: row "Ines Caldeira"
+
+- flow: view members
+  steps:
+    - open: /members
+    - see: row "Tobias Renn"
+    - see: [button "Invite", columnheader "Email"]
+      when: can_manage
+    - not_see: [button "Invite", text "@northlight.example"]
+      when: not can_manage
+
+- flow: invite a member
+  when: can_manage
+  steps:
+    - open: /members
+    - fill: { field "Email": nope }
+    - click: button "Invite"
+    - see: alert "Enter a valid email address"
+    - fill: { field "Email": INES@northlight.example }
+    - click: button "Invite"
+    - see: alert "That person is already a member"
+    - fill: { field "Email": Priya@northlight.example }
+    - click: button "Invite"
+    - see: [text "Invitation sent", row "priya@northlight.example"]
+    - not_see: alert
+    - db: { "SELECT role FROM members WHERE email = 'priya@northlight.example'": member }
+
+- flow: change a role
+  when: can_manage
+  steps:
+    - open: /members
+    - select: { field "Role for Tobias Renn": Viewer }
+    - see: text "Role updated"
+    - value: { field "Role for Tobias Renn": viewer }
+    - db: { "SELECT role FROM members WHERE id = 2": viewer }
+
+- flow: chat with the assistant
+  when: has_assistant
+  steps:
+    - open: /assistant
+    - fill: { field "Message": Which budget is largest? }
+    - click: button "Send"
+    - see: article "You"
+    - see: text "Warehouse move has the largest budget this quarter."
+    - value: { field "Message": "" }
+    - fill: { field "Message": hello }
+    - press: Enter
+    - see: text "I can help with projects, budgets and people."
+
+- flow: assistant is down
+  when: has_assistant
+  faults: { POST /api/chat: 503 }
+  steps:
+    - open: /assistant
+    - fill: { field "Message": hello }
+    - click: button "Send"
+    - see: alert "The assistant is unavailable"
+    - see: button "Send"
+
+- flow: assistant needs a paid plan
+  when: not has_assistant
+  steps:
+    - open: /assistant
+    - see: text "included in the Team plan"
+    - not_see: field "Message"
+    - see: button "Upgrade"
+      when: { role: [owner] }
+    - not_see: button "Upgrade"
+      when: { role: [admin, member, viewer] }
+
+- flow: rename the workspace
+  steps:
+    - open: /settings
+    - see: text "Only admins can change these settings."
+      when: not can_manage
+    - not_see: button "Save changes"
+      when: not can_manage
+    - fill: { field "Workspace name": Southlight }
+      when: can_manage
+    - click: button "Save changes"
+      when: can_manage
+    - see: text "Settings saved"
+      when: can_manage
+    - db: { "SELECT name FROM workspace": Southlight }
+      when: can_manage
+    - see: button "Change plan"
+      when: { role: [owner], plan: [free, team] }
+    - not_see: button "Change plan"
+      when: { plan: [enterprise] }
